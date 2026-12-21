@@ -1,0 +1,8 @@
+{
+  "name": "Lá Chắn Số – Digital Shield Academy",
+  "description": "Nền tảng học tập trực tuyến tích hợp AI giúp sinh viên hiểu đúng, thực hành tốt và chủ động bảo vệ bản thân về an toàn thông tin trên không gian mạng.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

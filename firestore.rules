@@ -1,0 +1,209 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 64));
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidHttpsOrEmpty(val) {
+      return val is string && val.size() <= 500 && (val == '' || val.matches('^https://.*'));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email',
+          'completedLessonIds', 'completedLabIds', 'earnedBadgeIds', 'solvedCtfIds',
+          'ctfPoints', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'faculty',
+          'completedLessonIds', 'completedLabIds', 'earnedBadgeIds', 'solvedCtfIds',
+          'ctfPoints', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isValidEmail(data.email)
+        && (!('photoURL' in data) || isValidHttpsOrEmpty(data.photoURL))
+        && (!('faculty' in data) || (data.faculty is string && data.faculty.size() <= 100))
+        && isBoundedStringList(data.completedLessonIds, 64)
+        && isBoundedStringList(data.completedLabIds, 32)
+        && isBoundedStringList(data.earnedBadgeIds, 32)
+        && isBoundedStringList(data.solvedCtfIds, 32)
+        && data.ctfPoints is int && data.ctfPoints >= 0 && data.ctfPoints <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuizAttempt(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'quizId', 'quizTitle', 'category',
+          'score', 'correctCount', 'totalCount', 'durationSec', 'passed', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'quizId', 'quizTitle', 'category',
+          'score', 'correctCount', 'totalCount', 'durationSec', 'passed', 'createdAt'
+        ])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.quizId) && data.quizId.size() <= 64
+        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 160
+        && data.category in ['chapter', 'comprehensive', 'scenario', 'final']
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && data.totalCount is int && data.totalCount >= 1 && data.totalCount <= 100
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.totalCount
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 14400
+        && data.passed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, userId) {
+      return data.keys().hasAll(['uid', 'type', 'title', 'detail', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'type', 'title', 'detail', 'createdAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.type in ['lesson', 'lab', 'quiz', 'badge']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.detail is string && data.detail.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'subject', 'message', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'subject', 'message', 'createdAt'])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && isValidEmail(data.email)
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 140
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // --- Collection: users ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update learning progress
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'completedLessonIds', 'completedLabIds', 'earnedBadgeIds',
+            'solvedCtfIds', 'ctfPoints', 'updatedAt'
+          ]) ||
+          // Action: Update editable profile info
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'faculty', 'photoURL', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // --- Subcollection: quizAttempts ---
+      match /quizAttempts/{attemptId} {
+        allow get: if isValidId(userId) && isValidId(attemptId) && isOwner(userId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(attemptId)
+          && isOwner(userId)
+          && isValidQuizAttempt(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(attemptId) && isOwner(userId);
+      }
+
+      // --- Subcollection: activities ---
+      match /activities/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(activityId)
+          && isOwner(userId)
+          && isValidActivityLog(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(activityId) && isOwner(userId);
+      }
+    }
+
+    // --- Collection: contactMessages ---
+    match /contactMessages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
